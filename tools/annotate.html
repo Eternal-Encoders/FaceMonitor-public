@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src file: 'self'">
+<title>FaceMonitor · Разметка</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0 auto; padding: 20px; max-width: 1540px; background: #10191e; color: #eef5f8;
+         font: 16px/1.45 system-ui, sans-serif; color-scheme: dark }
+  header, nav, .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px }
+  header, nav { justify-content: space-between; margin-bottom: 14px }
+  h1, h2, p { margin: 0 }
+  h1 { font-size: 22px }
+  h2 { font-size: 18px }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 335px; gap: 20px }
+  article, aside { min-width: 0 }
+  label { display: flex; align-items: center; gap: 8px }
+  button, input, select { font: inherit; background: #243941; border: 1px solid #536e79;
+                          border-radius: 6px; padding: 7px 10px; min-width: 0 }
+  button { cursor: pointer }
+  button:hover:enabled { background: #36545f }
+  :focus-visible { outline: 3px solid #66dbf7; outline-offset: 3px }
+  button:disabled { opacity: .48; cursor: default }
+  button.primary { color: #0b2729; background: #77e7cc; font-weight: 650 }
+  button.primary:hover { background: #b1f5e4 }
+  .stage { display: grid; place-items: center; background: #080f13 }
+  canvas { display: block; max-width: 100%; width: var(--fit); cursor: crosshair; touch-action: none }
+  #slider { width: 100%; padding: 0; margin: 14px 0; accent-color: #77e7cc }
+  #counter, #notice { color: #8fe6d1 }
+  #notice { min-height: 1.5em; margin: 8px 0 }
+  .hint, #current { color: #b7c8ce; font-size: 14px }
+  fieldset { display: grid; gap: 10px; background: #17272e; border: 1px solid #36515b;
+             border-radius: 8px; padding: 12px; margin: 14px 0; min-width: 0 }
+  legend { color: #77e7cc; font-weight: 650 }
+  fieldset label { justify-content: space-between }
+  fieldset input, fieldset select { width: 65% }
+  fieldset button { justify-self: end; padding: 4px 8px }
+  #review { margin: 10px 0 16px; padding-bottom: 14px; border-bottom: 1px solid #36515b }
+  #review button { font-size: 14px; margin-top: 6px; text-align: left; width: 100%; overflow-wrap: anywhere }
+  #left { color: #ffcb86 }
+  #right { color: #acc6ff }
+  @media (max-width: 850px) {
+    body { padding: 12px }
+    main { grid-template-columns: 1fr }
+    fieldset input, fieldset select { max-width: 300px }
+  }
+</style>
+<header>
+  <h1 id="title"></h1>
+  <div class="row">
+    <label>Ваш код <input id="author" size="8" maxlength="10" placeholder="R01" autocomplete="off"></label>
+    <input id="file" type="file" accept=".json" hidden>
+    <button id="open">Открыть JSON</button>
+    <button id="save" class="primary">Сохранить JSON</button>
+  </div>
+</header>
+<main>
+  <article>
+    <nav>
+      <div class="row">
+        <button id="prev">← Назад</button>
+        <button id="next">Далее →</button>
+      </div>
+      <strong id="clock"></strong>
+      <span id="counter"></span>
+    </nav>
+    <div class="stage"><canvas aria-label="Обведите каждое лицо прямоугольником"></canvas></div>
+    <input id="slider" type="range" min="0" value="0" aria-label="Перейти к отметке">
+    <div class="row">
+      <button id="incomplete">К незаполненной</button>
+      <button id="disputed" hidden>К спорной</button>
+      <span id="current"></span>
+    </div>
+    <p role="status" id="notice"></p>
+    <p class="hint">Стрелки ← и → меняют кадр. Периодически сохраняйте JSON на диск. Его можно открыть здесь и продолжить.</p>
+  </article>
+  <aside>
+    <section hidden id="review">
+      <h2 id="reviewHeading"></h2>
+      <p class="hint">Наведите на вариант, чтобы увидеть его рамки. Выберите вариант или разметьте кадр заново.</p>
+      <button id="left"></button>
+      <button id="right"></button>
+    </section>
+    <div class="row"><h2>Лица в кадре</h2><button id="empty">Лиц нет</button></div>
+    <div id="faces"></div>
+    <p class="hint">Обведите лицо от виска до виска, от лба до подбородка. Для каждого человека используйте один и тот же код во всех кадрах. Укажите видимое выражение.</p>
+  </aside>
+</main>
+<script>
+  'use strict'
+  const config = __CONFIG__
+  const code = new RegExp('^' + config.code + '$')
+  const el = id => document.getElementById(id)
+  const canvas = document.querySelector('canvas')
+  const ctx = canvas.getContext('2d')
+  const expressions = {
+    anger: 'Злость', contempt: 'Презрение', disgust: 'Отвращение', fear: 'Страх',
+    happiness: 'Радость', neutral: 'Нейтральное', sadness: 'Грусть', surprise: 'Удивление',
+    ambiguous: 'Неоднозначно'
+  }
+  const visibility = {visible: 'Полностью', partial: 'Частично', hidden: 'Не различить'}
+  const blank = () => config.pts.map((_, time) => ({time, faces: null}))
+  let rows = blank(), review = null, index = 0, image = null, start = null, dirty = false
+  const current = () => rows[index]
+  const notice = message => { el('notice').textContent = message }
+  const complete = ({faces}) => Array.isArray(faces) &&
+    new Set(faces.map(f => f.participant)).size === faces.length &&
+    faces.every(f => code.test(f.participant) && (f.visibility === 'hidden' || f.expression))
+
+  function update() {
+    dirty = true
+    statusLine()
+  }
+
+  function statusLine() {
+    el('counter').textContent = 'Готово ' + rows.filter(complete).length + ' из ' + rows.length
+    notice(complete(current()) ? current().faces.length ? 'Отметка заполнена' : 'Подтверждено отсутствие лиц'
+      : current().faces ? 'Проверьте коды лиц, повторы и классы' : 'Обведите лица или нажмите «Лиц нет»')
+  }
+
+  function rectangle(box, text, color, dashed = false) {
+    const [x, y, w, h] = box.map((v, i) => v * (i % 2 ? canvas.height : canvas.width))
+    const scale = canvas.width / (canvas.clientWidth || canvas.width)
+    ctx.strokeStyle = ctx.fillStyle = color
+    ctx.lineWidth = 2 * scale
+    ctx.setLineDash(dashed ? [5 * scale, 4 * scale] : [])
+    ctx.strokeRect(x, y, w, h)
+    if (!text) return
+    ctx.font = 'bold ' + 14 * scale + 'px sans-serif'
+    const top = y >= 21 * scale ? y - 21 * scale : y
+    ctx.fillRect(x, top, ctx.measureText(text).width + 10 * scale, 21 * scale)
+    ctx.fillStyle = '#0a2021'
+    ctx.fillText(text, x + 5 * scale, top + 16 * scale)
+  }
+
+  function draw(preview = null) {
+    if (!image) return
+    ctx.drawImage(image, 0, 0)
+    if (review) {
+      for (const key of ['left', 'right']) {
+        if (preview && key !== preview) continue
+        for (const f of review[key].rows[index].faces) {
+          rectangle(f.box, preview ? f.participant : '', key === 'left' ? '#ffcb86' : '#acc6ff', true)
+        }
+      }
+      if (preview) return
+    }
+    current().faces?.forEach((face, i) => rectangle(face.box, String(i + 1), '#77e7cc'))
+  }
+
+  function option(label, values, selected, change) {
+    const field = document.createElement('label')
+    field.textContent = label
+    const input = document.createElement('select')
+    for (const [key, name] of Object.entries(values)) input.add(new Option(name, key))
+    input.value = selected || ''
+    input.onchange = () => { change(input.value); update() }
+    field.append(input)
+    return field
+  }
+
+  function editor() {
+    const list = el('faces')
+    list.replaceChildren()
+    current().faces?.forEach((f, index) => {
+      const card = document.createElement('fieldset')
+      const legend = document.createElement('legend')
+      legend.textContent = 'Лицо ' + (index + 1)
+      const label = document.createElement('label')
+      label.textContent = 'Код'
+      const input = document.createElement('input')
+      Object.assign(input, {value: f.participant, placeholder: 'P01', maxLength: 10, pattern: config.code})
+      input.oninput = () => {
+        input.value = input.value.toUpperCase().replace(/[^A-Z0-9]/g, '')
+        f.participant = input.value
+        update()
+      }
+      label.append(input)
+      card.append(legend, label, option('Видимость', visibility, f.visibility, value => {
+        f.visibility = value
+        if (value === 'hidden') f.expression = null
+        editor()
+      }))
+      if (f.visibility !== 'hidden') {
+        card.append(option('Класс', {'': 'Выберите', ...expressions}, f.expression, value => {
+          f.expression = value || null
+        }))
+      }
+      const remove = document.createElement('button')
+      remove.textContent = 'Удалить рамку'
+      remove.onclick = () => {
+        current().faces.splice(index, 1)
+        if (!current().faces.length) current().faces = null
+        editor()
+        update()
+      }
+      card.append(remove)
+      list.append(card)
+    })
+    draw()
+    statusLine()
+  }
+
+  function go(to) {
+    index = Math.max(0, Math.min(rows.length - 1, to))
+    start = image = null
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
+    el('prev').disabled = index === 0
+    el('next').disabled = index === rows.length - 1
+    el('empty').disabled = el('left').disabled = el('right').disabled = true
+    el('slider').value = index
+    el('clock').textContent = index + ' с'
+    el('current').textContent = 'Кадр источника ' + config.pts[index].toFixed(3) + ' с'
+    el('review').hidden = el('disputed').hidden = !review
+    if (review) {
+      el('reviewHeading').textContent = review.disputes.includes(index) ? 'Спорная отметка' : 'Согласованная отметка'
+      for (const key of ['left', 'right']) {
+        const answer = review[key]
+        const faces = answer.rows[index].faces
+        const names = faces.map(f => [f.participant, visibility[f.visibility], expressions[f.expression]].filter(Boolean).join(' · '))
+        el(key).textContent = 'Взять ' + answer.author + ' — ' + (names.join(', ') || 'Лиц нет')
+        el(key).onmouseenter = el(key).onfocus = () => draw(key)
+        el(key).onmouseleave = el(key).onblur = () => draw()
+        el(key).onclick = () => { current().faces = structuredClone(faces); editor(); update() }
+      }
+    }
+    editor()
+    const requested = index
+    const frame = new Image()
+    frame.onload = () => {
+      if (requested !== index) return
+      image = frame
+      canvas.width = frame.naturalWidth
+      canvas.height = frame.naturalHeight
+      canvas.style.setProperty('--fit', 67 * canvas.width / canvas.height + 'vh')
+      el('empty').disabled = el('left').disabled = el('right').disabled = false
+      draw()
+    }
+    frame.onerror = () => notice('Кадр недоступен. Проверьте папку разметки.')
+    frame.src = index + '.png'
+  }
+
+  function point(event) {
+    const area = canvas.getBoundingClientRect()
+    return [(event.clientX - area.left) / area.width, (event.clientY - area.top) / area.height]
+      .map(value => Math.max(0, Math.min(1, value)))
+  }
+
+  function bounds(event) {
+    const [x, y] = point(event)
+    return [Math.min(start[0], x), Math.min(start[1], y), Math.abs(start[0] - x), Math.abs(start[1] - y)]
+  }
+
+  canvas.onpointerdown = event => {
+    if (!image || event.button !== 0 || !event.isPrimary) return
+    start = point(event)
+    canvas.setPointerCapture(event.pointerId)
+  }
+  canvas.onpointermove = event => {
+    if (!start || !event.isPrimary) return
+    draw()
+    rectangle(bounds(event), '', '#ffffff')
+  }
+  canvas.onpointercancel = () => { start = null; draw() }
+  canvas.onpointerup = event => {
+    if (!start || !event.isPrimary) return
+    const box = bounds(event)
+    start = null
+    if (box[2] * canvas.width < 1 || box[3] * canvas.height < 1) return draw()
+    current().faces ??= []
+    current().faces.push({participant: '', box, visibility: 'visible', expression: null})
+    editor()
+    update()
+    el('faces').lastElementChild.querySelector('input').focus()
+  }
+  el('empty').onclick = () => {
+    if (!image || current().faces?.length && !confirm('Убрать все рамки на этой отметке?')) return
+    current().faces = []
+    editor()
+    update()
+  }
+  el('prev').onclick = () => go(index - 1)
+  el('next').onclick = () => go(index + 1)
+  el('slider').max = rows.length - 1
+  el('slider').oninput = event => go(Number(event.target.value))
+  el('author').oninput = () => { dirty = true }
+  function jump(predicate) {
+    for (let step = 1; step <= rows.length; step++) {
+      const candidate = (index + step) % rows.length
+      if (predicate(candidate)) return go(candidate)
+    }
+    notice('Таких отметок нет')
+  }
+  el('incomplete').onclick = () => jump(i => !complete(rows[i]))
+  el('disputed').onclick = () => jump(i => review.disputes.includes(i))
+  el('save').onclick = () => {
+    const author = el('author').value.toUpperCase()
+    if (!code.test(author)) return notice('Введите ваш код латиницей, например R01')
+    const data = {bundle: config.bundle, author, rows, review: review?.review ?? null}
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(data)], {type: 'application/json'}))
+    link.download = config.session + '-' + author + (review ? '-final' : '') + '.json'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 5000)
+    dirty = false
+    notice(rows.every(complete) ? 'Скачивание началось. Проверьте файл командой разметки.' : 'Скачивается черновик. Остались незаполненные отметки.')
+  }
+  el('open').onclick = () => el('file').click()
+  el('file').onchange = async event => {
+    const file = event.target.files[0]
+    if (!file) return
+    event.target.value = ''
+    try {
+      const data = JSON.parse(await file.text())
+      if (data.bundle !== config.bundle) return notice('Файл относится к другому набору кадров')
+      if (dirty && !confirm('Заменить несохранённые ответы?')) return
+      const validRows = answer => Array.isArray(answer.rows) && answer.rows.length === rows.length &&
+        answer.rows.every((row, i) => row.time === i && (row.faces === null || Array.isArray(row.faces) &&
+          row.faces.every(f => typeof f.participant === 'string' && Array.isArray(f.box) && f.box.length === 4 &&
+            f.box.every(Number.isFinite) && Object.hasOwn(visibility, f.visibility) &&
+            (f.expression === null || Object.hasOwn(expressions, f.expression)))))
+      if (data.left && data.right && data.review && Array.isArray(data.disputes) &&
+          [data.left, data.right].every(a => validRows(a) && a.rows.every(complete))) {
+        review = data
+        rows = blank()
+        el('author').value = ''
+      } else {
+        if (data.review !== (review?.review ?? null)) return notice('Сначала откройте нужное сравнение или вернитесь к чистой странице')
+        if (!validRows(data) || !code.test(data.author)) return notice('Проверьте формат ответов')
+        rows = data.rows
+        el('author').value = data.author
+      }
+      dirty = false
+      go(Math.max(0, rows.findIndex(row => !complete(row))))
+    } catch {
+      notice('Невозможно прочитать файл. Нужен JSON разметки или сравнения.')
+    }
+  }
+  window.onkeydown = event => {
+    if (event.target.matches('input, select')) return
+    if (event.key === 'ArrowLeft') go(index - 1)
+    if (event.key === 'ArrowRight') go(index + 1)
+  }
+  window.onbeforeunload = event => { if (dirty) event.preventDefault() }
+  window.onresize = () => draw()
+  el('title').textContent = 'FaceMonitor · Сеанс ' + config.session
+  go(0)
+</script>
+</html>

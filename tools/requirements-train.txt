@@ -1,0 +1,4 @@
+-r ../backend/requirements.txt
+onnx==1.24.0
+albumentations==2.0.8
+optuna==5.1.0

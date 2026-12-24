@@ -1,0 +1,12 @@
+anyio==4.16.0
+av==18.1.1
+fastapi==0.166.0
+numpy==2.5.5
+onnxruntime==1.32.0; platform_system != "Windows"
+onnxruntime-directml==1.24.4; platform_system == "Windows"
+opencv-python-headless==4.14.0.94
+pydantic==2.14.4
+psutil==7.2.2
+python-multipart==0.0.34
+uvicorn==0.56.0
+websockets==15.0.1

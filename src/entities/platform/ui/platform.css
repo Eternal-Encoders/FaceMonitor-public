@@ -1,0 +1,19 @@
+.platform-embed {
+  width: 100%;
+  min-width: 0;
+  background: var(--media-bg);
+}
+
+.platform-embed iframe {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border: 0;
+}
+
+.platform-embed p {
+  padding: var(--space-4);
+  color: var(--muted);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
